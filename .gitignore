@@ -1,0 +1,15 @@
+# Godot auto-generated cache and build artifacts
+.godot/
+
+# Exports
+exports/
+*.apk
+*.aab
+*.ipa
+*.exe
+*.dmg
+*.pkg
+
+# OS
+.DS_Store
+Thumbs.db
