@@ -58,6 +58,8 @@ var special_cooldown: float = 0.0
 var _hesitation_timer: float = 0.0
 var _committed_shoot:  bool  = false
 var _screen_cooldown:  float = 0.0
+var _wander_dir:       Vector2 = Vector2.ZERO
+var _wander_timer:     float   = 0.0
 
 # ── Knockdown ──────────────────────────────────────────────────────────────────
 var is_knocked_down:  bool  = false
@@ -312,11 +314,21 @@ func _ai_with_ball(delta: float) -> void:
 		if d < 85.0 and d > 0.0:
 			avoid += away.normalized() * (85.0 - d) / 85.0
 
-	var dir := (goal + avoid * _difficulty_scale() * 1.2).normalized()
+	# Wander: low-difficulty AI dribbles imprecisely instead of beelining to rim
+	_wander_timer -= delta
+	if _wander_timer <= 0.0:
+		_wander_timer = randf_range(0.35, 0.75)
+		_wander_dir   = Vector2(randf_range(-1.0, 1.0), randf_range(-0.6, 0.6)).normalized()
+	var wander_strength: float = maxf(0.0, 0.70 - _difficulty_scale() * 0.55)
+	var dir := (goal + avoid * _difficulty_scale() * 1.2 + _wander_dir * wander_strength).normalized()
 	face_dir  = dir
-	_apply_movement(dir, 1.0, delta)
 
-	if avoid.length() < 0.25 and turbo_meter > 0.5 and turbo_state == TurboState.NORMAL and not on_fire:
+	# Speed scales with difficulty — Easy AI is noticeably slower
+	var move_scale: float = ([0.62, 0.78, 0.93, 1.0] as Array[float])[clampi(_difficulty, 0, 3)]
+	_apply_movement(dir, move_scale, delta)
+
+	# Only Hard/Hotspot AI uses turbo offensively
+	if avoid.length() < 0.25 and turbo_meter > 0.5 and turbo_state == TurboState.NORMAL and not on_fire and _difficulty >= 2:
 		turbo_state = TurboState.TURBO
 
 	# I-04: human ball-holders (switched away from) drive but don't auto-shoot
@@ -538,7 +550,8 @@ func _ai_enemy_defense(delta: float, carrier: Player) -> void:
 			interp = 0.45
 
 	var interpose: Vector2 = carrier.position.lerp(our_rim, interp)
-	_move_toward(interpose, 1.0, delta)
+	var def_speed: float = ([0.55, 0.72, 0.92, 1.0] as Array[float])[clampi(_difficulty, 0, 3)]
+	_move_toward(interpose, def_speed, delta)
 	face_dir = (carrier.position - position).normalized()
 
 	var d := position.distance_to(carrier.position)
@@ -552,29 +565,27 @@ func _ai_enemy_defense(delta: float, carrier: Player) -> void:
 # ── AI: fast break ─────────────────────────────────────────────────────────────
 func _ai_fast_break(delta: float, my_team_has_ball: bool) -> void:
 	var rim := _attack_rim()
+	var fb_speed: float = ([0.65, 0.80, 0.95, 1.0] as Array[float])[clampi(_difficulty, 0, 3)]
 	if has_ball:
-		# Push with turbo to the rim
-		_move_toward(rim, 1.0, delta)
-		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL:
+		_move_toward(rim, fb_speed, delta)
+		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL and _difficulty >= 2:
 			turbo_state = TurboState.TURBO
 		if position.distance_to(rim) < 160.0 and shoot_cooldown <= 0.0 and not _committed_shoot:
 			_committed_shoot  = true
 			_hesitation_timer = 0.08
 	elif my_team_has_ball:
-		# Leak out to distinct lanes ahead of the rim — spread based on player_index
 		var lane_offsets: Array[float] = [-70.0, 70.0, -120.0, 120.0]
 		var side_offset: float = lane_offsets[clampi(player_index, 0, 3)]
 		var from_rim := signf(rim.x - 480.0)
 		var ahead: Vector2 = rim + Vector2(-from_rim * 45.0, side_offset)
-		_move_toward(ahead, 1.0, delta)
-		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL:
+		_move_toward(ahead, fb_speed, delta)
+		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL and _difficulty >= 2:
 			turbo_state = TurboState.TURBO
 	else:
-		# Get back! Sprint to defend our rim
 		var def_rim := _defend_rim()
 		var back_spot := def_rim + Vector2(signf(480.0 - def_rim.x) * 80.0, float(player_index % 2 == 0) * 40.0 - 20.0)
-		_move_toward(back_spot, 1.0, delta)
-		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL:
+		_move_toward(back_spot, fb_speed, delta)
+		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL and _difficulty >= 2:
 			turbo_state = TurboState.TURBO
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

@@ -658,6 +658,7 @@ func _spawn_entities() -> void:
 	_ball.ground_pos = Vector2(480, 275)
 	_ball.basket_scored.connect(_on_basket_scored)
 	_ball.basket_missed_shot.connect(_on_basket_missed)
+	_ball.ball_caught.connect(_on_ball_caught)
 
 	var player_scn: PackedScene = load("res://scenes/Player.tscn")
 
@@ -1032,6 +1033,14 @@ func _on_push(_pusher: Player, victim: Player) -> void:
 	SFX.play("push")  # I-17
 
 # ── AI signals ────────────────────────────────────────────────────────────────
+
+func _on_ball_caught(receiver: Player) -> void:
+	# NBA Jam style: control always follows the ball to whoever caught the pass
+	if receiver.is_human_controlled:
+		for p in _players:
+			if p.team == receiver.team and p != receiver:
+				p.is_active = false
+		receiver.is_active = true
 
 func _on_ai_pass(passer: Player, target: Player) -> void:
 	if not passer.has_ball:

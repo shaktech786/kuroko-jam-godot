@@ -11,8 +11,8 @@ const RIM_RADIUS       := 22.0
 const MAX_RIM_BOUNCES  := 5
 const SCORING_DURATION := 0.45  # seconds ball takes to drop through net
 
-const COURT_LEFT:   float = 28.0
-const COURT_RIGHT:  float = 932.0
+const COURT_LEFT:   float = 14.0   # extended past backboard so bounce fires before out-of-court
+const COURT_RIGHT:  float = 946.0  # same — BOARD_LEFT/RIGHT must be inside these
 const COURT_TOP:    float = 115.0
 const COURT_BOTTOM: float = 435.0
 
@@ -52,6 +52,7 @@ var last_touched_team: int    = -1
 
 signal basket_scored(team: int, points: int, is_dunk: bool, scorer: Player)
 signal basket_missed_shot(scorer: Player)
+signal ball_caught(receiver: Player)  # fired when a normal pass is caught
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
@@ -190,8 +191,8 @@ func _simulate_flight(delta: float) -> void:
 
 	var dist_rim := ground_pos.distance_to(target_rim)
 
-	# Rim hit: only when DESCENDING (z_vel <= 8) and near rim height
-	if dist_rim < RIM_RADIUS and z_vel <= 8.0 and absf(z_height - RIM_HEIGHT) < 20.0:
+	# Rim hit: descending through the rim zone — widen z window for high-arc shots
+	if dist_rim < RIM_RADIUS and z_vel <= 20.0 and z_height > 30.0 and z_height < RIM_HEIGHT + 55.0:
 		_on_rim_hit()
 		return
 
@@ -267,8 +268,10 @@ func _simulate_pass(delta: float) -> void:
 	var to_t: Vector2 = lead_pos - ground_pos
 	var dist: float   = to_t.length()
 	if dist < 38.0:
+		var receiver := pass_target
 		pickup(pass_target)
 		pass_target = null
+		emit_signal("ball_caught", receiver)
 		return
 	direction  = to_t.normalized()
 	ground_pos += direction * PASS_SPEED * delta
