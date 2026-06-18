@@ -255,6 +255,7 @@ func _simulate_pass(delta: float) -> void:
 			pickup(pass_target)
 			pass_target = null
 			return
+		z_height = maxf(0.0, z_height)
 		if z_height <= 0.0 or _out_of_court():
 			_is_oop = false
 			_to_loose()

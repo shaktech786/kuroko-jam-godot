@@ -406,9 +406,7 @@ func _draw_player_sprite(p: Player, base: Vector2, s: float, flip_left: bool, sh
 	else:
 		# Run cycle: alternate frames based on walk timer per-player
 		var walk_phase: float = _walk_t + float(p.player_index) * 1.3
-		var is_moving: bool = p.is_ai or (
-			Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down") or
-			Input.is_action_pressed("move_left") or Input.is_action_pressed("move_right"))
+		var is_moving: bool = p.velocity.length() > 10.0
 		if is_moving:
 			frame = FR_RUN_A if int(walk_phase) % 2 == 0 else FR_RUN_B
 
@@ -434,9 +432,7 @@ func _draw_player_procedural(p: Player, base: Vector2, s: float, flip_left: bool
 		_draw_player_knockdown(base, s, flip, jersey_col, shoe_col)
 		return
 	var walk_offset: float = float(p.player_index) * 1.1
-	var is_moving: bool = p.is_ai or (
-		Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down") or
-		Input.is_action_pressed("move_left") or Input.is_action_pressed("move_right"))
+	var is_moving: bool = p.velocity.length() > 10.0
 	var leg_swing: float = sin(_walk_t + walk_offset) * 10.0 * s if is_moving else 0.0
 	var arm_swing: float = -leg_swing * 0.6
 	if p.is_jumping or p.is_dunking:
@@ -532,9 +528,11 @@ func _draw_ball(b: Ball) -> void:
 	draw_circle(dp, ball_r, Color(1.0, 0.42, 0.08))
 	draw_circle(dp + Vector2(-2.5 * s, -2.5 * s), ball_r * 0.55, Color(1.0, 0.65, 0.30, 0.5))
 	draw_arc(dp, ball_r, 0.0, TAU, 14, Color(0.4, 0.18, 0.0, 0.7), 1.5)
-	# Seam lines
-	draw_line(dp + Vector2(-ball_r, 0), dp + Vector2(ball_r, 0), Color(0.3, 0.12, 0.0, 0.5), 1.0)
-	draw_arc(dp, ball_r * 0.7, PI * 0.1, PI * 0.9, 8, Color(0.3, 0.12, 0.0, 0.5), 1.0)
+	# Seam lines — rotate with travel direction for spin effect
+	var seam_dir: Vector2 = b.direction if b.direction.length() > 0.1 else Vector2(1.0, 0.0)
+	draw_line(dp - seam_dir * ball_r, dp + seam_dir * ball_r, Color(0.3, 0.12, 0.0, 0.5), 1.0)
+	var seam_perp: Vector2 = seam_dir.rotated(PI * 0.5)
+	draw_arc(dp, ball_r * 0.7, seam_perp.angle() + PI * 0.1, seam_perp.angle() + PI * 0.9, 8, Color(0.3, 0.12, 0.0, 0.5), 1.0)
 
 # ── Popups ────────────────────────────────────────────────────────────────────
 
@@ -595,7 +593,8 @@ func _draw_hud() -> void:
 
 	# Possession indicator — colored dot below possessing team's score
 	if GameManager.state == GameManager.GameState.PLAYING or \
-			GameManager.state == GameManager.GameState.MADE_BASKET:
+			GameManager.state == GameManager.GameState.MADE_BASKET or \
+			GameManager.state == GameManager.GameState.TIPOFF:
 		var poss_x: float = 250.0 if GameManager.possession == 0 else 710.0
 		var poss_col: Color = COLOR_TEAM0_LIGHT if GameManager.possession == 0 else COLOR_TEAM1_LIGHT
 		draw_circle(Vector2(poss_x, 64.0), 5.0, poss_col)
@@ -783,7 +782,7 @@ func _check_oop_catch() -> void:
 			p.is_oop_cutting = false
 			p.pass_requested = false
 			var rim := RIM_RIGHT if p.team == 0 else RIM_LEFT
-			if p.position.distance_to(rim) < 210.0 and not p.is_jumping:
+			if p.position.distance_to(rim) < 210.0:
 				p.start_dunk(rim)
 				_announce("ALLEY-OOP!")  # announce only on actual catch
 				_shake(0.35, 8.0)
@@ -1156,12 +1155,19 @@ func _reset_after_score(scoring_team: int) -> void:
 
 	var baseline_x: float = 50.0 if scoring_team == 1 else 910.0
 	var inbounder: Player = null
+	var inbound_idx := 0
 	for p in _players:
-		if p.team == inbound_team:
+		if p.team != inbound_team:
+			continue
+		if inbounder == null:
 			inbounder = p
-			break
+			p.position = Vector2(baseline_x, 275.0)
+		else:
+			# Second player lines up nearby so they're immediately in play
+			var side_y: float = 275.0 + (60.0 if inbound_idx % 2 == 0 else -60.0)
+			p.position = Vector2(baseline_x + (25.0 if baseline_x < 480.0 else -25.0), side_y)
+		inbound_idx += 1
 	if inbounder:
-		inbounder.position = Vector2(baseline_x, 275.0)
 		_ball.ground_pos   = inbounder.position
 		_ball.pickup(inbounder)
 		if inbounder.is_human_controlled:

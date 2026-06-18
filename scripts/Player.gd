@@ -103,8 +103,9 @@ func setup(character_stats: Dictionary, team_index: int, index: int) -> void:
 func _physics_process(delta: float) -> void:
 	_tick_timers(delta)
 
-	# I-18: freeze movement during non-playing states (MADE_BASKET, HALFTIME, etc.)
+	# Freeze movement during non-playing states but keep z-physics so mid-air players land
 	if GameManager.state != GameManager.GameState.PLAYING:
+		_update_z(delta)
 		velocity = velocity.move_toward(Vector2.ZERO, FRICTION * delta)
 		position += velocity * delta
 		_clamp_to_court()
@@ -294,6 +295,10 @@ func _ai_update(delta: float) -> void:
 		var rim := _attack_rim()
 		var from_rim := signf(rim.x - 480.0)
 		_move_toward(rim + Vector2(-from_rim * 35.0, 0.0), 1.0, delta)
+	elif _ball_ref.ball_state == Ball.BallState.IN_FLIGHT or \
+			_ball_ref.ball_state == Ball.BallState.DUNKING or \
+			_ball_ref.ball_state == Ball.BallState.SCORING:
+		_ai_rebound(delta)
 	elif my_team_has_ball:
 		_ai_support_offense(delta)
 	elif _ball_ref.ball_state == Ball.BallState.LOOSE:
@@ -588,6 +593,24 @@ func _ai_fast_break(delta: float, my_team_has_ball: bool) -> void:
 		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL and _difficulty >= 2:
 			turbo_state = TurboState.TURBO
 
+# ── AI: rebound ────────────────────────────────────────────────────────────────
+func _ai_rebound(delta: float) -> void:
+	var shooter_team: int = _ball_ref.last_touched_team
+	var rebound_rim: Vector2
+	var speed_mul: float
+	if shooter_team == team:
+		# Offensive rebound — crash the attack basket
+		rebound_rim = _attack_rim()
+		speed_mul = 1.0
+	else:
+		# Defensive rebound — box out at our basket
+		rebound_rim = _defend_rim()
+		speed_mul = ([0.55, 0.72, 0.92, 1.0] as Array[float])[clampi(_difficulty, 0, 3)]
+	var from_rim := signf(rebound_rim.x - 480.0)
+	var side := (1.0 if player_index % 2 == 0 else -1.0)
+	var board_spot := rebound_rim + Vector2(-from_rim * 45.0, side * 35.0)
+	_move_toward(board_spot, speed_mul, delta)
+
 # ── Helpers ────────────────────────────────────────────────────────────────────
 func _ai_chase(delta: float, target: Vector2) -> void:
 	_move_toward(target, 1.0, delta)
@@ -596,13 +619,18 @@ func _ai_steal_attempt(target: Player) -> void:
 	steal_cooldown = 1.6 + randf() * 0.6
 	var my_steal:    float = float(stats.get("steal", 5)) / 10.0
 	var their_speed: float = float(target.stats.get("speed", 5)) / 10.0
-	var chance := my_steal * 0.55 * _difficulty_scale() - their_speed * 0.12
+	var chance := maxf(0.0, my_steal * 0.55 * _difficulty_scale() - their_speed * 0.12)
 	if randf() < chance:
 		emit_signal("ai_steal_succeeded", self, target)
 
 func _find_open_teammate() -> Player:
 	for p in _all_players:
 		if p.team != team or p == self: continue
+		# Must be on the attacking half, not behind own basket
+		var in_front: bool = (team == 0 and p.position.x > 250.0) or \
+			(team == 1 and p.position.x < 710.0)
+		if not in_front:
+			continue
 		var near_def := false
 		for opp in _all_players:
 			if opp.team == team: continue
