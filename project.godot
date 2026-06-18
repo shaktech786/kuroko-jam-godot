@@ -8,24 +8,33 @@
 
 config_version=5
 
+[animation]
+
+compatibility/default_parent_skeleton_in_mesh_instance_3d=true
+
 [application]
 
 config/name="Kuroko Jam"
 config/description="NBA Jam / Hangtime clone - Kuroko no Basuke themed"
 run/main_scene="res://scenes/Game.tscn"
-config/features=PackedStringArray("4.4", "GL Compatibility")
+config/features=PackedStringArray("4.6", "GL Compatibility")
 
 [autoload]
 
 GameManager="*res://scripts/GameManager.gd"
 SFX="*res://scripts/SFX.gd"
 Characters="*res://scripts/Characters.gd"
+Shots="*res://scripts/Shots.gd"
 
 [display]
 
 window/size/viewport_width=960
 window/size/viewport_height=540
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/size/mode=2
 window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
 
 [input]
 

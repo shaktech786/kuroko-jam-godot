@@ -2,26 +2,32 @@ extends Node
 
 enum GameState { MENU, TEAM_SELECT, TIPOFF, PLAYING, MADE_BASKET, HALFTIME, GAME_OVER }
 
-const HALF_LENGTH := 120.0
-const SHOT_CLOCK_LENGTH := 24.0
+const HALF_LENGTH        := 120.0
+const SHOT_CLOCK_LENGTH  := 24.0
+const OT_LENGTH          := 60.0
 
 var state: GameState = GameState.MENU
-var score := [0, 0]          # [home, away]
-var half := 1
-var game_clock := HALF_LENGTH
-var shot_clock := SHOT_CLOCK_LENGTH
-var possession := 0          # 0 = home, 1 = away
-var on_fire := [false, false]
-var consecutive_makes := [0, 0]
+var score  := [0, 0]   # [home, away]
+var half   := 1
+var game_clock  := HALF_LENGTH
+var shot_clock  := SHOT_CLOCK_LENGTH
+var possession  := 0   # 0 = home, 1 = away
+var last_scored_team := -1
+
+# Set by TeamSelect (or defaults used if skipping menu)
+var match_config := {
+	"home_team": "SEIRIN",
+	"away_team": "TOUOU",
+	"difficulty": 1,   # 0 Easy  1 Medium  2 Hard  3 Hotspot
+	"mode": "vs_cpu",  # "vs_cpu" | "coop" | "vs_human"
+}
 
 signal state_changed(new_state: GameState)
 signal score_updated(home: int, away: int)
-signal on_fire_changed(team: int, active: bool)
 signal possession_changed(team: int)
 signal shot_clock_reset
-
-func _ready() -> void:
-	pass
+signal shot_clock_violated
+signal fire_changed(player: Player, active: bool)
 
 func _process(delta: float) -> void:
 	if state != GameState.PLAYING:
@@ -29,29 +35,51 @@ func _process(delta: float) -> void:
 	game_clock -= delta
 	shot_clock -= delta
 	if shot_clock <= 0.0:
+		shot_clock = 0.0
 		_shot_clock_violation()
 	if game_clock <= 0.0:
+		game_clock = 0.0
 		_end_half()
 
 func change_state(new_state: GameState) -> void:
 	state = new_state
 	emit_signal("state_changed", new_state)
 
-func basket_made(team: int, points: int) -> void:
-	score[team] += points
-	consecutive_makes[team] += 1
-	consecutive_makes[1 - team] = 0
-	if consecutive_makes[team] >= 3 and not on_fire[team]:
-		on_fire[team] = true
-		emit_signal("on_fire_changed", team, true)
+# scorer is the Player who made the shot (null = unknown)
+func basket_made(scorer: Player, points: int) -> void:
+	if scorer == null:
+		return
+	score[scorer.team] += points
+	last_scored_team = scorer.team
+	scorer.consecutive_makes += 1
+
+	# Heating up at 2, on fire at 3+
+	var was_on_fire := scorer.on_fire
+	if scorer.consecutive_makes >= 3 and not scorer.on_fire:
+		scorer.on_fire = true
+		emit_signal("fire_changed", scorer, true)
+	elif scorer.consecutive_makes == 2 and not scorer.on_fire:
+		# "heating up" — Game.gd listens to fire_changed (active=false, makes=2)
+		emit_signal("fire_changed", scorer, false)
+
 	emit_signal("score_updated", score[0], score[1])
 	change_state(GameState.MADE_BASKET)
 
-func basket_missed(team: int) -> void:
-	consecutive_makes[team] = 0
-	if on_fire[team]:
-		on_fire[team] = false
-		emit_signal("on_fire_changed", team, false)
+func basket_missed(scorer: Player) -> void:
+	if scorer == null:
+		return
+	var was_fire := scorer.on_fire
+	scorer.consecutive_makes = 0
+	scorer.on_fire = false
+	if was_fire:
+		emit_signal("fire_changed", scorer, false)
+
+func extinguish_fire_for_team(team: int, all_players: Array[Player]) -> void:
+	for p in all_players:
+		if p.team == team and p.on_fire:
+			p.on_fire = false
+			p.consecutive_makes = 0
+			emit_signal("fire_changed", p, false)
 
 func set_possession(team: int) -> void:
 	possession = team
@@ -60,12 +88,18 @@ func set_possession(team: int) -> void:
 	emit_signal("shot_clock_reset")
 
 func _shot_clock_violation() -> void:
+	emit_signal("shot_clock_violated")
 	set_possession(1 - possession)
 
 func _end_half() -> void:
-	if half == 1:
-		half = 2
+	if half < 2:
+		half += 1
 		game_clock = HALF_LENGTH
+		change_state(GameState.HALFTIME)
+	elif score[0] == score[1]:
+		# Overtime
+		half += 1
+		game_clock = OT_LENGTH
 		change_state(GameState.HALFTIME)
 	else:
 		change_state(GameState.GAME_OVER)
@@ -76,5 +110,4 @@ func reset_game() -> void:
 	game_clock = HALF_LENGTH
 	shot_clock = SHOT_CLOCK_LENGTH
 	possession = 0
-	on_fire = [false, false]
-	consecutive_makes = [0, 0]
+	last_scored_team = -1

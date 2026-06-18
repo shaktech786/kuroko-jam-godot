@@ -10,18 +10,13 @@ position = Vector2(480, 270)
 
 [node name="HUD" type="CanvasLayer" parent="."]
 
-[node name="ScoreLabel" type="Label" parent="HUD"]
-offset_left = 360.0
-offset_top = 8.0
-offset_right = 600.0
-offset_bottom = 36.0
-text = "0 - 0"
+[node name="AnnouncerLabel" type="Label" parent="HUD"]
+offset_left = 180.0
+offset_top = 190.0
+offset_right = 780.0
+offset_bottom = 250.0
+text = ""
 horizontal_alignment = 1
-
-[node name="ClockLabel" type="Label" parent="HUD"]
-offset_left = 430.0
-offset_top = 36.0
-offset_right = 530.0
-offset_bottom = 58.0
-text = "2:00"
-horizontal_alignment = 1
+vertical_alignment = 1
+modulate = Color(1, 1, 0, 0)
+theme_override_font_sizes/font_size = 48
