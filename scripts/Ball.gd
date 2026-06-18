@@ -143,6 +143,10 @@ func lob_to(from_pos: Vector2, from_z: float, target: Player, rim_pos: Vector2, 
 	_miss_emitted = false
 
 func deflect(deflector: Player) -> void:
+	# I-05: clear OOP cutter so they don't run to rim on a deflected lob
+	if pass_target != null and pass_target.is_oop_cutting:
+		pass_target.is_oop_cutting = false
+	pass_target       = null
 	last_touched_team = deflector.team
 	_will_score       = false
 	z_vel             = absf(z_vel) * 0.6 + 80.0
@@ -324,24 +328,19 @@ func _on_rim_hit() -> void:
 		_emit_miss_if_needed()
 
 	# Realistic miss bounce: angle off the rim based on approach angle
-	# Ball should pop up and toward the paint, not always back out
 	var rim_to_ball: Vector2 = (ground_pos - target_rim).normalized()
 	if rim_to_ball.length() < 0.01:
 		rim_to_ball = direction * -1.0
 	var bounce_dir: Vector2 = rim_to_ball + Vector2(randf_range(-0.5, 0.5), randf_range(-0.3, 0.3))
-	# Bias toward the center of the court (paint area) for board positioning
 	var to_paint: Vector2 = (Vector2(480.0, 275.0) - ground_pos).normalized() * 0.25
 	bounce_dir = (bounce_dir + to_paint).normalized()
 	direction  = bounce_dir
-	# Pop up
 	z_vel = absf(z_vel) * BOUNCE_DAMPEN + randf_range(40.0, 80.0)
-
-	if rim_bounces >= MAX_RIM_BOUNCES:
-		_to_loose()
+	_to_loose()  # I-02: immediately available for rebound pickup
 
 func _begin_scoring(is_dunk: bool) -> void:
 	_scoring_team    = 0 if target_rim.x > 480.0 else 1
-	_scoring_pts     = 3 if _shot_dist > THREE_POINT_DIST else 2
+	_scoring_pts     = 2 if is_dunk else (3 if _shot_dist > THREE_POINT_DIST else 2)  # I-08: dunks always 2pts
 	_scoring_is_dunk = is_dunk
 	_scoring_timer   = SCORING_DURATION
 	ball_state       = BallState.SCORING
@@ -364,6 +363,10 @@ func _check_backboard() -> bool:
 	return false
 
 func _to_loose() -> void:
+	# I-05: clear OOP cutter flag so they don't sprint the rim forever
+	if pass_target != null and pass_target.is_oop_cutting:
+		pass_target.is_oop_cutting = false
+	pass_target  = null
 	ball_state   = BallState.LOOSE
 	z_height     = maxf(0.0, z_height)
 	if z_height == 0.0:

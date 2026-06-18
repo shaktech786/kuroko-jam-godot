@@ -101,6 +101,13 @@ func setup(character_stats: Dictionary, team_index: int, index: int) -> void:
 func _physics_process(delta: float) -> void:
 	_tick_timers(delta)
 
+	# I-18: freeze movement during non-playing states (MADE_BASKET, HALFTIME, etc.)
+	if GameManager.state != GameManager.GameState.PLAYING:
+		velocity = velocity.move_toward(Vector2.ZERO, FRICTION * delta)
+		position += velocity * delta
+		_clamp_to_court()
+		return
+
 	if is_knocked_down:
 		knockdown_timer -= delta
 		if knockdown_timer <= 0.0:
@@ -235,8 +242,7 @@ func try_push(all_players: Array[Player]) -> void:
 
 func try_block() -> void:
 	if block_cooldown > 0.0 or is_jumping: return
-	block_cooldown = 0.8
-	jump()
+	jump()  # I-09: cooldown set by _check_block_attempt after roll, not here
 
 # ── Utility ────────────────────────────────────────────────────────────────────
 func _clamp_to_court() -> void:
@@ -279,8 +285,13 @@ func _ai_update(delta: float) -> void:
 
 	if has_ball:
 		_ai_with_ball(delta)
-	elif is_dunking or is_oop_cutting:
-		pass  # arc / cut handles its own movement
+	elif is_dunking:
+		pass  # handled by _update_dunk_arc
+	elif is_oop_cutting:
+		# I-16: keep sprinting to the rim even while ball is in PASSING state
+		var rim := _attack_rim()
+		var from_rim := signf(rim.x - 480.0)
+		_move_toward(rim + Vector2(-from_rim * 35.0, 0.0), 1.0, delta)
 	elif my_team_has_ball:
 		_ai_support_offense(delta)
 	elif _ball_ref.ball_state == Ball.BallState.LOOSE:
@@ -308,6 +319,17 @@ func _ai_with_ball(delta: float) -> void:
 	if avoid.length() < 0.25 and turbo_meter > 0.5 and turbo_state == TurboState.NORMAL and not on_fire:
 		turbo_state = TurboState.TURBO
 
+	# I-04: human ball-holders (switched away from) drive but don't auto-shoot
+	if is_human_controlled and not is_ai:
+		if shoot_cooldown <= 0.0:
+			for p in _all_players:
+				if p.team != team or p == self: continue
+				if p.pass_requested:
+					emit_signal("ai_pass_requested", self, p)
+					shoot_cooldown = 1.2
+					return
+		return
+
 	var dist_rim := position.distance_to(rim)
 	var def_dist := _nearest_opponent_dist()
 	var open     := def_dist > 52.0 * (2.0 - _difficulty_scale())
@@ -329,8 +351,8 @@ func _ai_with_ball(delta: float) -> void:
 					shoot_cooldown = 1.2
 					return
 
-	# Pass when heavily defended and a teammate is open
-	if not open and def_dist < 38.0 and shoot_cooldown <= 0.0 and _difficulty >= 2:
+	# Pass when heavily defended and a teammate is open (I-11: lowered from >= 2 to >= 1)
+	if not open and def_dist < 38.0 and shoot_cooldown <= 0.0 and _difficulty >= 1:
 		var teammate := _find_open_teammate()
 		if teammate != null:
 			emit_signal("ai_pass_requested", self, teammate)
@@ -346,8 +368,9 @@ func _ai_with_ball(delta: float) -> void:
 		_hesitation_timer = 0.05
 		return
 
+	# I-11: raised base decide_prob from 0.004 → 0.008 so AI acts faster
 	if shoot_cooldown <= 0.0 and _hesitation_timer <= 0.0 and dist_rim < 230.0 and (open or dist_rim < 80.0):
-		var decide_prob: float = (0.004 + clampf((210.0 - dist_rim) / 210.0, 0.0, 1.0) * 0.016 * _difficulty_scale()) * shot_clock_mul
+		var decide_prob: float = (0.008 + clampf((210.0 - dist_rim) / 210.0, 0.0, 1.0) * 0.016 * _difficulty_scale()) * shot_clock_mul
 		if on_fire:
 			decide_prob *= 3.5
 		elif consecutive_makes == 2:

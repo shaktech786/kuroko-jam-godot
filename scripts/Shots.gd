@@ -13,7 +13,7 @@ func calc_chance(shooter: Player, rim: Vector2, all_players: Array[Player]) -> f
 		chance += 0.05
 	elif shooter.consecutive_makes == 2:
 		chance += 0.13
-	# Height advantage: tall shooter shoots over short defenders
+	# Height contest: cap coefficient at 0.30 (was 0.40) so short shooters stay viable (I-14)
 	var shooter_h: float = shooter.stats.get("height", 1.0)
 	for p in all_players:
 		if p.team == shooter.team:
@@ -23,21 +23,27 @@ func calc_chance(shooter: Player, rim: Vector2, all_players: Array[Player]) -> f
 			var defender_h: float = p.stats.get("height", 1.0)
 			var height_ratio: float = clampf(defender_h / maxf(shooter_h, 0.01), 0.5, 2.0)
 			var block_power: float = float(p.stats.get("block", 5)) / 10.0
-			chance -= (1.0 - d / 70.0) * 0.40 * block_power * height_ratio
+			chance -= (1.0 - d / 70.0) * 0.30 * block_power * height_ratio
 	# On fire: near-automatic — raise floor dramatically
 	if shooter.on_fire:
 		chance = maxf(chance, 0.90) + 0.06
 		return clampf(chance, 0.90, 0.99)
-	# Comeback modifier: trailing team gets a make-chance boost, leading team softens
+	# Comeback modifier: scale by difficulty so Easy mode feels less rubber-banded (I-07)
+	var diff: int = int(GameManager.match_config.get("difficulty", 1))
+	var comeback_scale: float = ([0.3, 0.6, 1.0, 1.5] as Array[float])[clampi(diff, 0, 3)]
 	var my_score:    int = GameManager.score[shooter.team]
 	var their_score: int = GameManager.score[1 - shooter.team]
-	var diff: int = my_score - their_score
-	if diff < -4:
-		# Trailing by more than 4: up to +18% boost
-		chance += minf(0.18, float(-diff - 4) * 0.025)
-	elif diff > 4:
+	var score_diff: int = my_score - their_score
+	if score_diff < -4:
+		# Trailing by more than 4: up to +18% boost (scaled by difficulty)
+		chance += minf(0.18, float(-score_diff - 4) * 0.025) * comeback_scale
+	elif score_diff > 4:
 		# Leading by more than 4: up to -8% suppression
-		chance -= minf(0.08, float(diff - 4) * 0.012)
+		var suppress := minf(0.08, float(score_diff - 4) * 0.012) * comeback_scale
+		# Human player not suppressed on Easy/Medium — don't punish skill (I-07)
+		if shooter.is_human_controlled and diff < 2:
+			suppress = 0.0
+		chance -= suppress
 	return clampf(chance, 0.06, 0.97)
 
 func calc_dunk_chance(dunker: Player, rim: Vector2, all_players: Array[Player]) -> float:

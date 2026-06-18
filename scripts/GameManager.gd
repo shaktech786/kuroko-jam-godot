@@ -5,6 +5,7 @@ enum GameState { MENU, TEAM_SELECT, TIPOFF, PLAYING, MADE_BASKET, HALFTIME, GAME
 const HALF_LENGTH        := 120.0
 const SHOT_CLOCK_LENGTH  := 24.0
 const OT_LENGTH          := 60.0
+const MAX_HALVES         := 7    # 2 regular + 5 OT max
 
 var state: GameState = GameState.MENU
 var score  := [0, 0]   # [home, away]
@@ -108,13 +109,13 @@ func _end_half() -> void:
 		half += 1
 		game_clock = HALF_LENGTH
 		change_state(GameState.HALFTIME)
-	elif score[0] == score[1]:
+	elif score[0] == score[1] and half < MAX_HALVES:
 		# Overtime
 		half += 1
 		game_clock = OT_LENGTH
 		change_state(GameState.HALFTIME)
 	else:
-		change_state(GameState.GAME_OVER)
+		change_state(GameState.GAME_OVER)  # tied after 5 OT → end as tie
 
 func reset_game() -> void:
 	score = [0, 0]

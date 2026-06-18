@@ -103,6 +103,7 @@ func _process(delta: float) -> void:
 
 	if GameManager.state == GameManager.GameState.PLAYING:
 		_check_ball_pickup()
+		_check_pass_interception()
 		_check_oop_catch()
 		_check_dunk_complete()
 		_check_block_attempt()
@@ -582,8 +583,8 @@ func _draw_hud() -> void:
 	draw_string(font, Vector2(480.0, 58.0), clock_str, HORIZONTAL_ALIGNMENT_CENTER, -1, 18, Color(0.8, 0.8, 0.8))
 
 	# Half / period
-	var halves: Array[String] = ["1ST HALF", "2ND HALF", "OT", "2OT", "3OT"]
-	var half_str: String = halves[clampi(GameManager.half - 1, 0, 4)]
+	var halves: Array[String] = ["1ST HALF", "2ND HALF", "OT", "2OT", "3OT", "4OT", "5OT"]
+	var half_str: String = halves[clampi(GameManager.half - 1, 0, 6)]
 	draw_string(font, Vector2(480.0, 14.0), half_str, HORIZONTAL_ALIGNMENT_CENTER, -1, 13, Color(0.6, 0.6, 0.6))
 
 	# On-fire indicators — drawn flame shape instead of emoji
@@ -715,11 +716,31 @@ func _begin_tipoff() -> void:
 	await get_tree().create_timer(1.8).timeout
 	_hide_overlay()
 	await get_tree().create_timer(0.4).timeout
-	_ball.ground_pos = Vector2(480, 275)
-	_ball.z_height   = 0.0
-	_ball.z_vel      = 320.0
-	_ball.direction  = Vector2.ZERO
-	_ball.ball_state = Ball.BallState.LOOSE
+	# I-13: directly hand to team 0's active player instead of scramble
+	var tip_winner: Player = null
+	for p in _players:
+		if p.team == 0 and p.is_active:
+			tip_winner = p
+			break
+	if tip_winner == null:
+		for p in _players:
+			if p.team == 0:
+				tip_winner = p
+				break
+	if tip_winner:
+		_ball.ground_pos = tip_winner.position
+		_ball.z_height   = 0.0
+		_ball.z_vel      = 0.0
+		_ball.direction  = Vector2.ZERO
+		_ball.ball_state = Ball.BallState.DEAD
+		_ball.pickup(tip_winner)
+		tip_winner.is_active = true
+	else:
+		_ball.ground_pos = Vector2(480, 275)
+		_ball.z_height   = 0.0
+		_ball.z_vel      = 320.0
+		_ball.direction  = Vector2.ZERO
+		_ball.ball_state = Ball.BallState.LOOSE
 	GameManager.change_state(GameManager.GameState.PLAYING)
 	GameManager.set_possession(0)
 
@@ -745,9 +766,8 @@ func _check_ball_pickup() -> void:
 				if p.team == best_p.team and p != best_p:
 					p.is_active = false
 			best_p.is_active = true
-		# Only reset shot clock when possession changes
-		if best_p.team != GameManager.possession:
-			GameManager.set_possession(best_p.team)
+		# I-01: always reset shot clock on any pickup (includes offensive rebounds)
+		GameManager.set_possession(best_p.team)
 		# Fast break: defensive rebound (ball near defender's rim)
 		var near_left  := _ball.ground_pos.distance_to(RIM_LEFT)  < 200.0
 		var near_right := _ball.ground_pos.distance_to(RIM_RIGHT) < 200.0
@@ -768,6 +788,7 @@ func _check_oop_catch() -> void:
 				_shake(0.35, 8.0)
 				_flash(Color(1.0, 0.6, 0.0), 0.35)
 				_crowd_pop = 0.9
+				SFX.play("alley_oop")  # I-17
 
 func _check_dunk_complete() -> void:
 	for p in _players:
@@ -803,7 +824,38 @@ func _check_block_attempt() -> void:
 				_announce(_random_block_phrase())
 				_shake(0.25, 5.0)
 				_crowd_pop = 0.5
+				SFX.play("block")  # I-17
 			break
+
+# I-06: passes are now interceptable — defender close to ball path steals it
+func _check_pass_interception() -> void:
+	if not _ball or _ball.ball_state != Ball.BallState.PASSING or _ball._is_oop:
+		return
+	if _ball.pass_target == null:
+		return
+	for p in _players:
+		if p.is_knocked_down or p.stun_timer > 0.0:
+			continue
+		if p.team == _ball.pass_target.team:
+			continue
+		var d: float = p.position.distance_to(_ball.ground_pos)
+		if d < 30.0 and _ball.z_height < 55.0:
+			if _ball.pass_target.is_oop_cutting:
+				_ball.pass_target.is_oop_cutting = false
+			_ball.pass_target = null
+			_ball.holder      = null
+			_ball.z_height    = 20.0
+			_ball.z_vel       = 70.0
+			_ball.direction   = Vector2(randf_range(-0.5, 0.5), randf_range(-0.5, 0.5)).normalized() * 0.3
+			_ball.ground_pos  = p.position
+			_ball.ball_state  = Ball.BallState.LOOSE
+			_ball.last_touched_team = p.team
+			GameManager.set_possession(p.team)
+			GameManager.trigger_fast_break(p.team)
+			_announce(_random_steal_phrase())
+			_shake(0.15, 4.0)
+			SFX.play("steal")
+			return
 
 # ── Input ─────────────────────────────────────────────────────────────────────
 
@@ -939,7 +991,7 @@ func _human_steal_or_jump(player: Player) -> void:
 			player.steal_cooldown = 1.5
 			var steal: float = float(player.stats.get("steal", 5)) / 10.0
 			var spd: float   = float(opp.stats.get("speed", 5)) / 10.0
-			var chance: float = steal * 0.6 - spd * 0.1
+			var chance: float = clampf(steal * 0.6 - spd * 0.1, 0.05, 0.85)  # I-15: floor at 5%
 			if randf() < chance:
 				_do_steal(player, opp)
 			else:
@@ -957,10 +1009,11 @@ func _do_steal(thief: Player, victim: Player) -> void:
 	_ball.z_vel       = 90.0
 	_ball.direction   = (thief.position - victim.position).normalized() * 0.4
 	_ball.ball_state  = Ball.BallState.LOOSE
-	GameManager.set_possession(thief.team)   # E1-S1: reset shot clock on steal
+	GameManager.set_possession(thief.team)
 	GameManager.trigger_fast_break(thief.team)
 	_announce(_random_steal_phrase())
 	_shake(0.2, 5.0)
+	SFX.play("steal")  # I-17
 
 # ── Push ──────────────────────────────────────────────────────────────────────
 
@@ -976,6 +1029,7 @@ func _on_push(_pusher: Player, victim: Player) -> void:
 		_ball.ball_state = Ball.BallState.LOOSE
 	_shake(0.15, 4.0)
 	_announce("SHOVED!")
+	SFX.play("push")  # I-17
 
 # ── AI signals ────────────────────────────────────────────────────────────────
 
@@ -1012,13 +1066,19 @@ func _on_ai_steal(thief: Player, victim: Player) -> void:
 func _on_basket_scored(team: int, points: int, is_dunk: bool, scorer: Player) -> void:
 	GameManager.basket_made(scorer, points)
 	GameManager.extinguish_fire_for_team(1 - team, _players)
+	# I-12: clear heating-up streaks of the defending team on opponent basket
+	for p in _players:
+		if p.team != team and not p.on_fire and p.consecutive_makes > 0:
+			p.consecutive_makes = 0
 
 	if is_dunk:
 		_shake(0.6, 13.0)
 		_flash(Color(1.0, 0.5, 0.0), 0.5)
 		_crowd_pop = 1.0
+		SFX.play("dunk", -3.0)  # I-17
 	else:
 		_shake(0.4, 6.0)
+		SFX.play("swish", -3.0)  # I-17
 		if points == 3:
 			_crowd_pop = 0.8
 
@@ -1113,6 +1173,7 @@ func _on_fire_changed(player: Player, active: bool) -> void:
 		_spawn_popup("ON FIRE!", projected_pos, Color(1.0, 0.6, 0.0))
 		_crowd_pop = 1.0
 		_shake(0.2, 4.0)
+		SFX.play("fire")  # I-17
 	elif player.consecutive_makes == 2:
 		_announce("HEATING UP!")
 		_spawn_popup("HEATING UP", projected_pos, Color(1.0, 0.78, 0.0))
