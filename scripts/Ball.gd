@@ -42,6 +42,8 @@ var _scoring_timer:   float = 0.0
 
 var _dribble_t: float = 0.0
 
+var _is_oop: bool = false  # true during alley-oop lob
+
 var holder:            Player = null
 var pass_target:       Player = null
 var last_shooter:      Player = null
@@ -111,8 +113,33 @@ func pass_to(from_pos: Vector2, from_z: float, target: Player, passer: Player = 
 	ground_pos  = from_pos
 	z_height    = from_z
 	pass_target = target
+	_is_oop     = false
 	direction   = (target.position - from_pos).normalized()
 	ball_state  = BallState.PASSING
+
+# High-arc lob for alley-oops — pass_target sprints to catch near the rim
+func lob_to(from_pos: Vector2, from_z: float, target: Player, rim_pos: Vector2, passer: Player = null) -> void:
+	if passer != null:
+		last_touched_team = passer.team
+	elif holder != null:
+		last_touched_team = holder.team
+	if holder:
+		holder.has_ball = false
+		holder = null
+	ground_pos   = from_pos
+	z_height     = from_z
+	pass_target  = target
+	target_rim   = rim_pos
+	last_shooter = passer
+	_is_oop      = true
+	# Aim for a spot between target's current pos and the rim
+	var aim: Vector2 = target.position.lerp(rim_pos, 0.60)
+	direction = (aim - from_pos).normalized()
+	z_vel     = 500.0
+	ball_state = BallState.PASSING
+	rim_bounces = 0
+	_will_score   = true
+	_miss_emitted = false
 
 func deflect(deflector: Player) -> void:
 	last_touched_team = deflector.team
@@ -141,9 +168,7 @@ func _simulate_held(delta: float) -> void:
 		ball_state = BallState.LOOSE
 		return
 	_dribble_t += delta * 8.0
-	var moving: bool = Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down") \
-		or Input.is_action_pressed("move_left") or Input.is_action_pressed("move_right") \
-		or holder.is_ai
+	var moving: bool = holder.velocity.length() > 10.0 or holder.is_ai
 	var dribble_z: float = 0.0
 	if moving:
 		dribble_z = maxf(0.0, sin(_dribble_t) * 14.0)
@@ -204,9 +229,32 @@ func _simulate_dunk(delta: float) -> void:
 
 func _simulate_pass(delta: float) -> void:
 	if pass_target == null:
+		_is_oop = false
 		_to_loose()
 		return
-	var to_t: Vector2 = pass_target.position - ground_pos
+
+	if _is_oop:
+		# Alley-oop lob: ballistic arc with gravity
+		z_vel    -= GRAVITY * delta
+		z_height += z_vel * delta
+		ground_pos += direction * (PASS_SPEED * 0.52) * delta
+		# Catch when target is close and ball is catchable height
+		if pass_target.position.distance_to(ground_pos) < 68.0 and z_height < 140.0 and z_height > 0.0:
+			_is_oop = false
+			pickup(pass_target)
+			pass_target = null
+			return
+		if z_height <= 0.0 or _out_of_court():
+			_is_oop = false
+			_to_loose()
+		return
+
+	# Normal pass: lead the receiver using their velocity
+	var lead_time: float = maxf(0.05, ground_pos.distance_to(pass_target.position) / PASS_SPEED)
+	var lead_pos: Vector2 = pass_target.position + pass_target.velocity * lead_time * 0.55
+	lead_pos.x = clampf(lead_pos.x, COURT_LEFT + 20.0, COURT_RIGHT - 20.0)
+	lead_pos.y = clampf(lead_pos.y, COURT_TOP + 10.0, COURT_BOTTOM - 10.0)
+	var to_t: Vector2 = lead_pos - ground_pos
 	var dist: float   = to_t.length()
 	if dist < 38.0:
 		pickup(pass_target)

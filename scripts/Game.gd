@@ -92,6 +92,7 @@ func _process(delta: float) -> void:
 
 	if GameManager.state == GameManager.GameState.PLAYING:
 		_check_ball_pickup()
+		_check_oop_catch()
 		_check_dunk_complete()
 		_check_block_attempt()
 
@@ -330,6 +331,13 @@ func _draw_player(p: Player) -> void:
 		draw_arc(Vector2(sx, p.position.y + 2.0), 9.0 * s, 0.0, TAU, 8,
 			Color(1.0, 1.0, 0.0, 0.9), 2.2 * s)
 
+	# Call-for-pass indicator (pulsing "PASS!" above player)
+	if p.pass_requested and not p.has_ball:
+		var pulse: float = 0.65 + 0.35 * sin(_walk_t * 6.0)
+		draw_string(ThemeDB.fallback_font, base + Vector2(0.0, -88.0 * s), "PASS!",
+			HORIZONTAL_ALIGNMENT_CENTER, -1, int(11.0 * s),
+			Color(0.2, 1.0, 0.2, pulse))
+
 	# Turbo bar
 	var bar_w: float = 26.0 * s
 	var bar_h: float = 3.5 * s
@@ -547,10 +555,19 @@ func _draw_hud() -> void:
 			var ox: float = 295.0 if p.team == 0 else 660.0
 			draw_string(font, Vector2(ox, 16.0), "🔥", HORIZONTAL_ALIGNMENT_CENTER, -1, 18, Color.WHITE)
 
-	# Controls hint at bottom (fades in at start)
+	# Controls hint at bottom
 	draw_string(font, Vector2(480.0, 535.0),
-		"[WASD] Move  [Space] Switch  [J] Pass  [K] Shoot/Steal  [L] Push",
+		"[WASD] Move  [Space] Switch  [J] Pass/CallForBall  [K] Shoot/Steal  [Shift+J] Alley-Oop",
 		HORIZONTAL_ALIGNMENT_CENTER, -1, 13, Color(0.5, 0.5, 0.5, 0.7))
+
+	# Fast break banner
+	if GameManager.fast_break_team >= 0 and GameManager.fast_break_timer > 0.0:
+		var fb_alpha: float = clampf(GameManager.fast_break_timer, 0.0, 1.0)
+		var fb_col: Color = Color(COLOR_TEAM0.r, COLOR_TEAM0.g, COLOR_TEAM0.b, fb_alpha * 0.85) \
+			if GameManager.fast_break_team == 0 \
+			else Color(COLOR_TEAM1.r, COLOR_TEAM1.g, COLOR_TEAM1.b, fb_alpha * 0.85)
+		draw_string(font, Vector2(480.0, 100.0), "FAST BREAK!",
+			HORIZONTAL_ALIGNMENT_CENTER, -1, 28, fb_col)
 
 func _draw_overlay() -> void:
 	draw_rect(Rect2(0, 0, 960, 540), Color(0, 0, 0, _overlay_alpha * 0.7))
@@ -588,6 +605,8 @@ func _spawn_entities() -> void:
 	p2.position = Vector2(310, 310)
 	p2.setup(Characters.get_player("kuroko"), 0, 1)
 	p2.is_human_controlled = true
+	p2.ai_role   = Player.AiRole.TEAMMATE   # Kuroko uses teammate AI when off-ball
+	p2._difficulty = diff
 	_players.append(p2)
 
 	var p3: Player = player_scn.instantiate() as Player
@@ -610,8 +629,10 @@ func _spawn_entities() -> void:
 		p._ball_ref    = _ball
 		p._all_players = _players
 		p.ai_push_succeeded.connect(_on_push)
-		if p.is_ai:
+		# All AI-capable players (ai=true OR human teammate running off-ball AI)
+		if p.is_ai or (p.is_human_controlled and p.ai_role == Player.AiRole.TEAMMATE):
 			p.ai_shoot_requested.connect(_on_ai_shoot)
+			p.ai_pass_requested.connect(_on_ai_pass)
 			p.ai_steal_succeeded.connect(_on_ai_steal)
 
 # ── Tip-off ───────────────────────────────────────────────────────────────────
@@ -651,6 +672,26 @@ func _check_ball_pickup() -> void:
 		if best_p.is_human_controlled:
 			best_p.is_active = true
 		GameManager.set_possession(best_p.team)
+		# Fast break: defensive rebound (ball near defender's rim)
+		# Team 0 defends left rim (RIM_LEFT), team 1 defends right rim (RIM_RIGHT)
+		var near_left  := _ball.ground_pos.distance_to(RIM_LEFT)  < 200.0
+		var near_right := _ball.ground_pos.distance_to(RIM_RIGHT) < 200.0
+		if near_left and best_p.team == 0:
+			GameManager.trigger_fast_break(0)
+		elif near_right and best_p.team == 1:
+			GameManager.trigger_fast_break(1)
+
+func _check_oop_catch() -> void:
+	for p in _players:
+		if p.has_ball and p.is_oop_cutting:
+			p.is_oop_cutting = false
+			p.pass_requested = false
+			var rim := RIM_RIGHT if p.team == 0 else RIM_LEFT
+			if p.position.distance_to(rim) < 210.0 and not p.is_jumping:
+				p.start_dunk(rim)
+				_announce("ALLEY-OOP!")
+				_shake(0.35, 8.0)
+				_flash(Color(1.0, 0.6, 0.0), 0.35)
 
 func _check_dunk_complete() -> void:
 	for p in _players:
@@ -702,7 +743,12 @@ func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("switch_player"):
 		_switch_active_player()
 	if event.is_action_pressed("action_pass"):
-		_human_pass()
+		var apj := _get_active_player()
+		if apj and apj.has_ball:
+			_human_pass()
+		elif apj:
+			# J while not holding: call for the ball (toggles pass_requested)
+			apj.pass_requested = not apj.pass_requested
 	if event.is_action_pressed("action_shoot"):
 		var ap := _get_active_player()
 		if not ap:
@@ -742,14 +788,28 @@ func _human_pass() -> void:
 			break
 	if not target:
 		return
+	var attack_rim := RIM_RIGHT if ap.team == 0 else RIM_LEFT
+	# Alley-oop: hold turbo while passing, teammate must be within 220px of rim
+	if Input.is_action_pressed("turbo") and target.position.distance_to(attack_rim) < 220.0:
+		target.is_oop_cutting = true
+		target.pass_requested = false
+		_ball.lob_to(ap.position, ap.z_height + 20.0, target, attack_rim, ap)
+		ap.is_active   = false
+		target.is_active = true
+		_announce("ALLEY-OOP!")
+		return
+	target.pass_requested = false
 	_ball.pass_to(ap.position, ap.z_height + 20.0, target, ap)
-	ap.is_active = false
+	ap.is_active   = false
 	target.is_active = true
 
 func _human_shoot_or_dunk(player: Player) -> void:
 	var attack_rim := RIM_RIGHT if player.team == 0 else RIM_LEFT
 	var dist := player.position.distance_to(attack_rim)
-	if dist < DUNK_RANGE and not player.is_jumping:
+	# Stat-driven dunk range: base 95 + dunk_stat * 8 (elite dunkers can go from further)
+	var dunk_stat: float = float(player.stats.get("dunk", 5))
+	var stat_dunk_range: float = DUNK_RANGE + dunk_stat * 8.0
+	if dist < stat_dunk_range and not player.is_jumping:
 		player.start_dunk(attack_rim)
 	else:
 		var chance := Shots.calc_chance(player, attack_rim, _players)
@@ -789,6 +849,7 @@ func _do_steal(thief: Player, victim: Player) -> void:
 	_ball.ball_state  = Ball.BallState.LOOSE
 	_announce("STOLEN!")
 	_shake(0.2, 5.0)
+	GameManager.trigger_fast_break(thief.team)
 
 # ── Push ──────────────────────────────────────────────────────────────────────
 
@@ -807,12 +868,22 @@ func _on_push(_pusher: Player, victim: Player) -> void:
 
 # ── AI signals ────────────────────────────────────────────────────────────────
 
+func _on_ai_pass(passer: Player, target: Player) -> void:
+	if not passer.has_ball:
+		return
+	target.pass_requested = false
+	_ball.pass_to(passer.position, passer.z_height + 20.0, target, passer)
+	passer.is_active  = false
+	target.is_active  = target.is_human_controlled
+
 func _on_ai_shoot(player: Player) -> void:
 	if not player.has_ball:
-		return
+		return  # stale signal; player no longer holds the ball
 	var attack_rim := RIM_LEFT if player.team == 1 else RIM_RIGHT
 	var dist := player.position.distance_to(attack_rim)
-	if dist < DUNK_RANGE and not player.is_jumping:
+	var dunk_stat: float = float(player.stats.get("dunk", 5))
+	var stat_dunk_range: float = DUNK_RANGE + dunk_stat * 8.0
+	if dist < stat_dunk_range and not player.is_jumping:
 		player.start_dunk(attack_rim)
 	else:
 		var chance := Shots.calc_chance(player, attack_rim, _players)

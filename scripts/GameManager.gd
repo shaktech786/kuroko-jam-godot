@@ -14,6 +14,11 @@ var shot_clock  := SHOT_CLOCK_LENGTH
 var possession  := 0   # 0 = home, 1 = away
 var last_scored_team := -1
 
+# Fast break state
+const FAST_BREAK_DURATION := 5.0
+var fast_break_team:  int   = -1   # which team is running the break
+var fast_break_timer: float = 0.0
+
 # Set by TeamSelect (or defaults used if skipping menu)
 var match_config := {
 	"home_team": "SEIRIN",
@@ -40,6 +45,10 @@ func _process(delta: float) -> void:
 	if game_clock <= 0.0:
 		game_clock = 0.0
 		_end_half()
+	if fast_break_timer > 0.0:
+		fast_break_timer -= delta
+		if fast_break_timer <= 0.0:
+			fast_break_team = -1
 
 func change_state(new_state: GameState) -> void:
 	state = new_state
@@ -81,6 +90,10 @@ func extinguish_fire_for_team(team: int, all_players: Array[Player]) -> void:
 			p.consecutive_makes = 0
 			emit_signal("fire_changed", p, false)
 
+func trigger_fast_break(team: int) -> void:
+	fast_break_team  = team
+	fast_break_timer = FAST_BREAK_DURATION
+
 func set_possession(team: int) -> void:
 	possession = team
 	shot_clock = SHOT_CLOCK_LENGTH
@@ -111,3 +124,5 @@ func reset_game() -> void:
 	shot_clock = SHOT_CLOCK_LENGTH
 	possession = 0
 	last_scored_team = -1
+	fast_break_team  = -1
+	fast_break_timer = 0.0
