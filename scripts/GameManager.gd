@@ -63,12 +63,11 @@ func basket_made(scorer: Player, points: int) -> void:
 	scorer.consecutive_makes += 1
 
 	# Heating up at 2, on fire at 3+
-	var was_on_fire := scorer.on_fire
 	if scorer.consecutive_makes >= 3 and not scorer.on_fire:
 		scorer.on_fire = true
 		emit_signal("fire_changed", scorer, true)
 	elif scorer.consecutive_makes == 2 and not scorer.on_fire:
-		# "heating up" — Game.gd listens to fire_changed (active=false, makes=2)
+		# "heating up" — fire_changed(active=false) + makes==2 disambiguates in Game.gd
 		emit_signal("fire_changed", scorer, false)
 
 	emit_signal("score_updated", score[0], score[1])

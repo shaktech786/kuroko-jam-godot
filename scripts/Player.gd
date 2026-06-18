@@ -349,7 +349,9 @@ func _ai_with_ball(delta: float) -> void:
 	if shoot_cooldown <= 0.0 and _hesitation_timer <= 0.0 and dist_rim < 230.0 and (open or dist_rim < 80.0):
 		var decide_prob: float = (0.004 + clampf((210.0 - dist_rim) / 210.0, 0.0, 1.0) * 0.016 * _difficulty_scale()) * shot_clock_mul
 		if on_fire:
-			decide_prob *= 3.0
+			decide_prob *= 3.5
+		elif consecutive_makes == 2:
+			decide_prob *= 1.6  # heating up — look for your shot
 		if randf() < decide_prob:
 			_committed_shoot  = true
 			var base_h: float = ([0.55, 0.35, 0.18, 0.05] as Array[float])[clampi(_difficulty, 0, 3)]
@@ -466,11 +468,11 @@ func _ai_teammate_defense(delta: float, carrier: Player) -> void:
 		face_dir = (my_man.position - position).normalized()
 		var d := position.distance_to(my_man.position)
 		# Kuroko's elite steal stat (10) — jump passing lanes
-		if d < STEAL_RANGE * 1.3 and steal_cooldown <= 0.0 and \
+		if carrier != null and d < STEAL_RANGE * 1.3 and steal_cooldown <= 0.0 and \
 				_ball_ref.ball_state == Ball.BallState.HELD and _ball_ref.holder != my_man:
 			# Intercept pass opportunity — aggressive
 			if randf() < float(stats.get("steal", 5)) / 10.0 * 0.4:
-				var to_carrier: Vector2 = carrier.position - my_man.position if carrier != null else Vector2.ZERO
+				var to_carrier: Vector2 = carrier.position - my_man.position
 				if to_carrier.length() > 0.0 and position.distance_to(
 						my_man.position + to_carrier.normalized() * 40.0) < 50.0:
 					_ai_steal_attempt(my_man)
@@ -486,10 +488,31 @@ func _ai_enemy_defense(delta: float, carrier: Player) -> void:
 	var our_rim := _defend_rim()
 	var interp  := 0.28 + (_difficulty_scale() - 0.5) * 0.15
 
-	# Trap on-fire carrier or when carrier is near rim
+	# Trap coordination: on fire carrier or near rim — one defender traps, other covers off-ball
 	var dist_carrier_rim := carrier.position.distance_to(our_rim)
 	if (carrier.on_fire or dist_carrier_rim < 110.0) and _difficulty >= 2:
-		interp = 0.45
+		var partner: Player = null
+		for p in _all_players:
+			if p.team == team and p != self and p.is_ai:
+				partner = p
+				break
+		if partner != null:
+			var i_am_closer: bool = position.distance_to(carrier.position) <= partner.position.distance_to(carrier.position)
+			if i_am_closer:
+				interp = 0.55  # I trap the carrier aggressively
+			else:
+				# I deny the off-ball pass — guard the open teammate
+				for opp in _all_players:
+					if opp.team == team or opp == carrier: continue
+					var deny_spot: Vector2 = opp.position.lerp(our_rim, 0.18)
+					_move_toward(deny_spot, 1.0, delta)
+					face_dir = (carrier.position - position).normalized()
+					var ds := position.distance_to(opp.position)
+					if ds < STEAL_RANGE and steal_cooldown <= 0.0:
+						_ai_steal_attempt(opp)
+					return
+		else:
+			interp = 0.45
 
 	var interpose: Vector2 = carrier.position.lerp(our_rim, interp)
 	_move_toward(interpose, 1.0, delta)
@@ -515,9 +538,11 @@ func _ai_fast_break(delta: float, my_team_has_ball: bool) -> void:
 			_committed_shoot  = true
 			_hesitation_timer = 0.08
 	elif my_team_has_ball:
-		# Leak out ahead to the rim for a pass or oop
-		var side_offset: float = float(player_index % 2 == 0) * 50.0 - 25.0
-		var ahead: Vector2 = rim + Vector2(0.0, side_offset)
+		# Leak out to distinct lanes ahead of the rim — spread based on player_index
+		var lane_offsets: Array[float] = [-70.0, 70.0, -120.0, 120.0]
+		var side_offset: float = lane_offsets[clampi(player_index, 0, 3)]
+		var from_rim := signf(rim.x - 480.0)
+		var ahead: Vector2 = rim + Vector2(-from_rim * 45.0, side_offset)
 		_move_toward(ahead, 1.0, delta)
 		if turbo_meter > 0.3 and turbo_state == TurboState.NORMAL:
 			turbo_state = TurboState.TURBO

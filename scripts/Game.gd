@@ -48,6 +48,15 @@ var _flash_timer: float = 0.0
 
 var _walk_t: float = 0.0   # global walk cycle timer
 
+# Crowd reaction
+var _crowd_pop: float  = 0.0
+
+# Turbo trail per player: ring buffer of recent positions
+var _turbo_trails: Array = []   # Array of Array[Vector2]
+
+# Used for announcement dedup (no consecutive repeats)
+var _last_announce: String = ""
+
 # Score popups
 class ScorePopup:
 	var text:  String  = ""
@@ -89,12 +98,28 @@ func _process(delta: float) -> void:
 	_update_shake(delta)
 	_update_flash(delta)
 	_update_popups(delta)
+	_crowd_pop = maxf(0.0, _crowd_pop - delta * 2.5)
+	_update_turbo_trails()
 
 	if GameManager.state == GameManager.GameState.PLAYING:
 		_check_ball_pickup()
 		_check_oop_catch()
 		_check_dunk_complete()
 		_check_block_attempt()
+
+func _update_turbo_trails() -> void:
+	while _turbo_trails.size() < _players.size():
+		_turbo_trails.append([])
+	for i in _players.size():
+		var p := _players[i]
+		var trail: Array = _turbo_trails[i]
+		if p.turbo_state == Player.TurboState.TURBO and p.velocity.length() > 20.0:
+			trail.append(p.position)
+			if trail.size() > 6:
+				trail.pop_front()
+		else:
+			if trail.size() > 0:
+				trail.pop_front()
 
 func _update_shake(delta: float) -> void:
 	if _shake_timer > 0.0:
@@ -256,14 +281,16 @@ func _draw_court() -> void:
 	draw_arc(rr, rs, 0.0, TAU, 24, Color(0.65, 0.28, 0.0), 3.5)
 
 func _draw_crowd() -> void:
-	# Simple crowd silhouettes along the back wall
-	var crowd_col := Color(0.14, 0.14, 0.22, 0.9)
-	var highlight  := Color(0.20, 0.20, 0.32, 0.8)
+	var base_col  := Color(0.14, 0.14, 0.22, 0.9)
+	var hi_col    := Color(0.20, 0.20, 0.32, 0.8)
+	var pop_lift: float = _crowd_pop * 12.0
+	var pop_bright: float = _crowd_pop * 0.25
 	for i in 28:
-		var x: float = 20.0 + float(i) * 34.0
-		var h: float = 18.0 + float((i * 7 + 3) % 9) * 3.0
-		var y_base: float = COURT_FAR_Y - 2.0
-		var col := highlight if i % 3 == 0 else crowd_col
+		var x: float    = 20.0 + float(i) * 34.0
+		var h: float    = 18.0 + float((i * 7 + 3) % 9) * 3.0
+		var y_base: float = COURT_FAR_Y - 2.0 - pop_lift * (0.6 + 0.4 * sin(float(i) * 0.7))
+		var col: Color  = hi_col if i % 3 == 0 else base_col
+		col = col.lightened(pop_bright)
 		draw_rect(Rect2(x, y_base - h, 28.0, h), col)
 		draw_circle(Vector2(x + 14.0, y_base - h - 8.0), 9.0, col)
 
@@ -298,6 +325,16 @@ func _draw_player(p: Player) -> void:
 	var sx: float     = _px(p.position.x, p.position.y)
 	var base: Vector2 = Vector2(sx, p.position.y - p.z_height * s)
 	var flip_left: bool = p.face_dir.x < 0.0
+
+	# Turbo speed trail
+	var pidx := _players.find(p)
+	if pidx >= 0 and pidx < _turbo_trails.size():
+		var trail: Array = _turbo_trails[pidx]
+		for ti in trail.size():
+			var t_frac: float = float(ti) / float(trail.size())
+			var tp: Vector2 = Vector2(_px((trail[ti] as Vector2).x, (trail[ti] as Vector2).y), (trail[ti] as Vector2).y)
+			var ts: float = _ds((trail[ti] as Vector2).y)
+			draw_circle(tp, 8.0 * ts * t_frac, Color(0.3, 0.75, 1.0, 0.35 * t_frac))
 
 	# On-fire glow rings (behind sprite)
 	if p.on_fire:
@@ -549,16 +586,40 @@ func _draw_hud() -> void:
 	var half_str: String = halves[clampi(GameManager.half - 1, 0, 4)]
 	draw_string(font, Vector2(480.0, 14.0), half_str, HORIZONTAL_ALIGNMENT_CENTER, -1, 13, Color(0.6, 0.6, 0.6))
 
-	# On-fire indicators next to player scores
+	# On-fire indicators — drawn flame shape instead of emoji
 	for p in _players:
 		if p.on_fire:
 			var ox: float = 295.0 if p.team == 0 else 660.0
-			draw_string(font, Vector2(ox, 16.0), "🔥", HORIZONTAL_ALIGNMENT_CENTER, -1, 18, Color.WHITE)
+			_draw_flame_icon(Vector2(ox, 8.0), 12.0)
+
+	# Possession indicator — colored dot below possessing team's score
+	if GameManager.state == GameManager.GameState.PLAYING or \
+			GameManager.state == GameManager.GameState.MADE_BASKET:
+		var poss_x: float = 250.0 if GameManager.possession == 0 else 710.0
+		var poss_col: Color = COLOR_TEAM0_LIGHT if GameManager.possession == 0 else COLOR_TEAM1_LIGHT
+		draw_circle(Vector2(poss_x, 64.0), 5.0, poss_col)
+		# Ball-handler marker: draw a small filled dot near ball carrier's name
+		if _ball and _ball.holder != null:
+			var bh: Player = _ball.holder as Player
+			var bh_ox: float = 250.0 if bh.team == 0 else 710.0
+			draw_circle(Vector2(bh_ox, 66.0), 3.5, Color.WHITE)
+
+	# Steal-available indicator for active player
+	var ap := _get_active_player()
+	if ap and not ap.has_ball and ap.steal_cooldown <= 0.0:
+		for opp in _players:
+			if opp.team == ap.team or not opp.has_ball: continue
+			if ap.position.distance_to(opp.position) < Player.STEAL_RANGE * 1.3:
+				var sp: Vector2 = Vector2(_px(ap.position.x, ap.position.y), ap.position.y - ap.z_height * _ds(ap.position.y))
+				var flash_a: float = 0.6 + 0.4 * sin(_walk_t * 8.0)
+				draw_string(font, sp + Vector2(0.0, -85.0 * _ds(ap.position.y)), "STEAL!",
+					HORIZONTAL_ALIGNMENT_CENTER, -1, 11, Color(0.2, 1.0, 0.4, flash_a))
+				break
 
 	# Controls hint at bottom
 	draw_string(font, Vector2(480.0, 535.0),
-		"[WASD] Move  [Space] Switch  [J] Pass/CallForBall  [K] Shoot/Steal  [Shift+J] Alley-Oop",
-		HORIZONTAL_ALIGNMENT_CENTER, -1, 13, Color(0.5, 0.5, 0.5, 0.7))
+		"[WASD] Move  [Space] Switch  [J] Pass/CallForBall  [K] Shoot/Steal  [L] Shove  [Shift+J] Alley-Oop",
+		HORIZONTAL_ALIGNMENT_CENTER, -1, 12, Color(0.5, 0.5, 0.5, 0.7))
 
 	# Fast break banner
 	if GameManager.fast_break_team >= 0 and GameManager.fast_break_timer > 0.0:
@@ -568,6 +629,13 @@ func _draw_hud() -> void:
 			else Color(COLOR_TEAM1.r, COLOR_TEAM1.g, COLOR_TEAM1.b, fb_alpha * 0.85)
 		draw_string(font, Vector2(480.0, 100.0), "FAST BREAK!",
 			HORIZONTAL_ALIGNMENT_CENTER, -1, 28, fb_col)
+
+func _draw_flame_icon(pos: Vector2, size: float) -> void:
+	# Draw a simple flame shape using circles
+	draw_circle(pos + Vector2(0.0, size * 0.1), size * 0.55, Color(1.0, 0.3, 0.0, 0.95))
+	draw_circle(pos + Vector2(-size * 0.2, 0.0), size * 0.35, Color(1.0, 0.55, 0.0, 0.9))
+	draw_circle(pos + Vector2(size * 0.2, 0.0),  size * 0.35, Color(1.0, 0.55, 0.0, 0.9))
+	draw_circle(pos + Vector2(0.0, -size * 0.35), size * 0.28, Color(1.0, 0.85, 0.1, 0.95))
 
 func _draw_overlay() -> void:
 	draw_rect(Rect2(0, 0, 960, 540), Color(0, 0, 0, _overlay_alpha * 0.7))
@@ -625,7 +693,9 @@ func _spawn_entities() -> void:
 	p4._difficulty = diff
 	_players.append(p4)
 
+	_turbo_trails.clear()
 	for p in _players:
+		_turbo_trails.append([])
 		p._ball_ref    = _ball
 		p._all_players = _players
 		p.ai_push_succeeded.connect(_on_push)
@@ -669,11 +739,16 @@ func _check_ball_pickup() -> void:
 			best_p    = p
 	if best_p:
 		_ball.pickup(best_p)
+		# If human catches the ball, activate them and deactivate old holder
 		if best_p.is_human_controlled:
+			for p in _players:
+				if p.team == best_p.team and p != best_p:
+					p.is_active = false
 			best_p.is_active = true
-		GameManager.set_possession(best_p.team)
+		# Only reset shot clock when possession changes
+		if best_p.team != GameManager.possession:
+			GameManager.set_possession(best_p.team)
 		# Fast break: defensive rebound (ball near defender's rim)
-		# Team 0 defends left rim (RIM_LEFT), team 1 defends right rim (RIM_RIGHT)
 		var near_left  := _ball.ground_pos.distance_to(RIM_LEFT)  < 200.0
 		var near_right := _ball.ground_pos.distance_to(RIM_RIGHT) < 200.0
 		if near_left and best_p.team == 0:
@@ -689,9 +764,10 @@ func _check_oop_catch() -> void:
 			var rim := RIM_RIGHT if p.team == 0 else RIM_LEFT
 			if p.position.distance_to(rim) < 210.0 and not p.is_jumping:
 				p.start_dunk(rim)
-				_announce("ALLEY-OOP!")
+				_announce("ALLEY-OOP!")  # announce only on actual catch
 				_shake(0.35, 8.0)
 				_flash(Color(1.0, 0.6, 0.0), 0.35)
+				_crowd_pop = 0.9
 
 func _check_dunk_complete() -> void:
 	for p in _players:
@@ -712,19 +788,22 @@ func _check_block_attempt() -> void:
 	if _ball.ball_state != Ball.BallState.IN_FLIGHT and _ball.ball_state != Ball.BallState.DUNKING:
 		return
 	for p in _players:
-		if not p.is_jumping or p.block_cooldown > 0.4:
+		# block_cooldown > 0 means this jump already used its one roll
+		if not p.is_jumping or p.block_cooldown > 0.0:
 			continue
 		var shooter: Player = _ball.last_shooter
 		if shooter == null or shooter.team == p.team:
 			continue
 		var d: float = _ball.ground_pos.distance_to(p.position)
 		if d < Player.BLOCK_RANGE and p.z_height > 30.0:
+			p.block_cooldown = 0.9   # one roll per jump regardless of outcome
 			var block_chance := float(p.stats.get("block", 5)) / 10.0 * 0.55
 			if randf() < block_chance:
 				_ball.deflect(p)
-				_announce("REJECTED!")
+				_announce(_random_block_phrase())
 				_shake(0.25, 5.0)
-				break
+				_crowd_pop = 0.5
+			break
 
 # ── Input ─────────────────────────────────────────────────────────────────────
 
@@ -769,39 +848,70 @@ func _switch_active_player() -> void:
 			humans.append(p)
 	if humans.size() < 2:
 		return
-	var cur := 0
-	for i in humans.size():
-		if humans[i].is_active:
-			cur = i
-			break
-	humans[cur].is_active = false
-	humans[(cur + 1) % humans.size()].is_active = true
+
+	# Find the best switch target based on game context
+	var carrier: Player = _ball.holder as Player if _ball.ball_state == Ball.BallState.HELD else null
+	var best_target: Player = null
+
+	if _ball.ball_state == Ball.BallState.LOOSE:
+		# Switch to whoever is nearest the loose ball
+		var best_dist := 9999.0
+		for p in humans:
+			if not p.is_active:
+				var d := p.position.distance_to(_ball.ground_pos)
+				if d < best_dist:
+					best_dist = d
+					best_target = p
+	elif carrier != null and carrier.team != humans[0].team:
+		# Defense: switch to human nearest the ball carrier
+		var best_dist := 9999.0
+		for p in humans:
+			if not p.is_active:
+				var d := p.position.distance_to(carrier.position)
+				if d < best_dist:
+					best_dist = d
+					best_target = p
+	else:
+		# Offense / default: switch to next in array
+		for p in humans:
+			if not p.is_active:
+				best_target = p
+				break
+
+	if best_target:
+		for p in humans:
+			p.is_active = false
+		best_target.is_active = true
 
 func _human_pass() -> void:
 	var ap := _get_active_player()
 	if not ap or not ap.has_ball:
 		return
+	# Pick target: teammate closest to the direction we're facing
 	var target: Player = null
+	var best_dot := -2.0
 	for p in _players:
-		if p.team == ap.team and p != ap:
-			target = p
-			break
+		if p.team != ap.team or p == ap: continue
+		var to_p: Vector2 = (p.position - ap.position).normalized()
+		var d: float = ap.face_dir.dot(to_p)
+		if d > best_dot:
+			best_dot = d
+			target   = p
 	if not target:
 		return
 	var attack_rim := RIM_RIGHT if ap.team == 0 else RIM_LEFT
-	# Alley-oop: hold turbo while passing, teammate must be within 220px of rim
+	# Alley-oop: hold turbo + pass, teammate within 220px of rim
 	if Input.is_action_pressed("turbo") and target.position.distance_to(attack_rim) < 220.0:
 		target.is_oop_cutting = true
 		target.pass_requested = false
 		_ball.lob_to(ap.position, ap.z_height + 20.0, target, attack_rim, ap)
-		ap.is_active   = false
+		# Switch active to the cutter so player can guide the oop run
+		ap.is_active     = false
 		target.is_active = true
-		_announce("ALLEY-OOP!")
 		return
 	target.pass_requested = false
 	_ball.pass_to(ap.position, ap.z_height + 20.0, target, ap)
-	ap.is_active   = false
-	target.is_active = true
+	# Keep passer active during flight; _check_ball_pickup activates catcher on pickup
 
 func _human_shoot_or_dunk(player: Player) -> void:
 	var attack_rim := RIM_RIGHT if player.team == 0 else RIM_LEFT
@@ -814,8 +924,8 @@ func _human_shoot_or_dunk(player: Player) -> void:
 	else:
 		var chance := Shots.calc_chance(player, attack_rim, _players)
 		_ball.shoot(player.position, player.z_height + 20.0, attack_rim, chance, player)
-		if dist > 180.0:
-			_announce("FROM DOWNTOWN!")
+		if dist > Ball.THREE_POINT_DIST:
+			_announce(_random_three_phrase())
 
 func _human_steal_or_jump(player: Player) -> void:
 	if player.steal_cooldown > 0.0:
@@ -847,9 +957,10 @@ func _do_steal(thief: Player, victim: Player) -> void:
 	_ball.z_vel       = 90.0
 	_ball.direction   = (thief.position - victim.position).normalized() * 0.4
 	_ball.ball_state  = Ball.BallState.LOOSE
-	_announce("STOLEN!")
-	_shake(0.2, 5.0)
+	GameManager.set_possession(thief.team)   # E1-S1: reset shot clock on steal
 	GameManager.trigger_fast_break(thief.team)
+	_announce(_random_steal_phrase())
+	_shake(0.2, 5.0)
 
 # ── Push ──────────────────────────────────────────────────────────────────────
 
@@ -888,8 +999,8 @@ func _on_ai_shoot(player: Player) -> void:
 	else:
 		var chance := Shots.calc_chance(player, attack_rim, _players)
 		_ball.shoot(player.position, player.z_height + 20.0, attack_rim, chance, player)
-		if dist > 180.0:
-			_announce("FROM DOWNTOWN!")
+		if dist > Ball.THREE_POINT_DIST:
+			_announce(_random_three_phrase())
 
 func _on_ai_steal(thief: Player, victim: Player) -> void:
 	if not victim.has_ball or _ball.holder != victim:
@@ -905,18 +1016,24 @@ func _on_basket_scored(team: int, points: int, is_dunk: bool, scorer: Player) ->
 	if is_dunk:
 		_shake(0.6, 13.0)
 		_flash(Color(1.0, 0.5, 0.0), 0.5)
+		_crowd_pop = 1.0
 	else:
 		_shake(0.4, 6.0)
+		if points == 3:
+			_crowd_pop = 0.8
 
+	# Spawn popup near the scoring rim (perspective-projected)
+	var score_rim := RIM_RIGHT if team == 0 else RIM_LEFT
+	var rim_sx: float = _px(score_rim.x, score_rim.y)
 	var pop_col := Color(0.3, 1.0, 0.5) if team == 0 else Color(1.0, 0.45, 0.45)
-	_spawn_popup("+%d" % points, Vector2(480.0, 200.0), pop_col)
+	_spawn_popup("+%d" % points, Vector2(rim_sx, score_rim.y - 30.0), pop_col)
 
 	if scorer != null and scorer.on_fire:
-		_announce("HE'S ON FIRE!")
+		_announce(_random_fire_phrase())
 	elif is_dunk:
-		_announce("BOOMSHAKALAKA!")
+		_announce(_random_dunk_phrase())
 	elif points == 3:
-		_announce("FROM DOWNTOWN!")
+		_announce(_random_three_phrase())
 	else:
 		_announce(_random_make_phrase())
 
@@ -927,8 +1044,38 @@ func _on_basket_missed(scorer: Player) -> void:
 	GameManager.basket_missed(scorer)
 
 func _random_make_phrase() -> String:
-	var pool: Array[String] = ["SWISH!", "NOTHING BUT NET!", "OH MY!", "IS IT THE SHOES?!", "RAZZLE DAZZLE!"]
-	return pool[randi() % pool.size()]
+	var pool: Array[String] = ["SWISH!", "NOTHING BUT NET!", "OH MY!", "IS IT THE SHOES?!", "RAZZLE DAZZLE!", "NICE BUCKET!", "OH, HE'S GOOD!", "GOOD HANDS!"]
+	return _non_repeat_pick(pool)
+
+func _random_dunk_phrase() -> String:
+	var pool: Array[String] = ["BOOMSHAKALAKA!", "HE'S ON FIRE!", "DOWN AND DIRTY!", "DOES NOT WANT!", "MONSTER JAM!", "SKYING HIGH!"]
+	return _non_repeat_pick(pool)
+
+func _random_three_phrase() -> String:
+	var pool: Array[String] = ["FROM DOWNTOWN!", "FROM WAY DOWNTOWN!", "IT'S GOOD!", "BUZZ! GONE!", "NOTHING BUT CASH!", "TRIPLE THREAT!"]
+	return _non_repeat_pick(pool)
+
+func _random_fire_phrase() -> String:
+	var pool: Array[String] = ["HE'S ON FIRE!", "IS ANYONE GONNA STOP HIM?!", "HE CAN'T BE STOPPED!", "UNSTOPPABLE!"]
+	return _non_repeat_pick(pool)
+
+func _random_block_phrase() -> String:
+	var pool: Array[String] = ["REJECTED!", "GET THAT OUTTA HERE!", "DENIED!", "NO WAY!", "SWATTED!"]
+	return _non_repeat_pick(pool)
+
+func _random_steal_phrase() -> String:
+	var pool: Array[String] = ["STOLEN!", "PICK-SIX!", "NICE HANDS!", "LIGHT'S OUT!", "HE TOOK IT!"]
+	return _non_repeat_pick(pool)
+
+func _non_repeat_pick(pool: Array[String]) -> String:
+	if pool.size() == 1:
+		return pool[0]
+	var pick := pool[randi() % pool.size()]
+	var attempts := 0
+	while pick == _last_announce and attempts < 5:
+		pick = pool[randi() % pool.size()]
+		attempts += 1
+	return pick
 
 func _reset_after_score(scoring_team: int) -> void:
 	var inbound_team := 1 - scoring_team
@@ -957,23 +1104,51 @@ func _reset_after_score(scoring_team: int) -> void:
 # ── Fire changed ──────────────────────────────────────────────────────────────
 
 func _on_fire_changed(player: Player, active: bool) -> void:
+	var projected_pos: Vector2 = Vector2(
+		_px(player.position.x, player.position.y),
+		player.position.y - player.z_height * _ds(player.position.y) - 60.0)
 	if active:
 		_flash(Color(1.0, 0.35, 0.0), 0.7)
 		_announce("HE'S ON FIRE!")
-		_spawn_popup("ON FIRE!", player.position + Vector2(0, -60), Color(1.0, 0.6, 0.0))
+		_spawn_popup("ON FIRE!", projected_pos, Color(1.0, 0.6, 0.0))
+		_crowd_pop = 1.0
+		_shake(0.2, 4.0)
 	elif player.consecutive_makes == 2:
 		_announce("HEATING UP!")
+		_spawn_popup("HEATING UP", projected_pos, Color(1.0, 0.78, 0.0))
+	else:
+		# Fire extinguished (by miss or opponent score)
+		_announce("THE FIRE'S OUT!")
+		_spawn_popup("COOLED DOWN", projected_pos, Color(0.5, 0.8, 1.0))
 
 # ── Shot clock ────────────────────────────────────────────────────────────────
 
 func _on_shot_clock_violated() -> void:
 	_announce("SHOT CLOCK!")
 	_shake(0.2, 4.0)
-	var bx: float    = 50.0 if GameManager.possession == 1 else 910.0
-	_ball.holder     = null
-	_ball.ball_state = Ball.BallState.LOOSE
-	_ball.ground_pos = Vector2(bx, 275.0)
-	_ball.z_height   = 0.0
+	# E1-S2: directly hand ball to awarded team to prevent re-grab race
+	var awarded_team := GameManager.possession   # already flipped by GameManager
+	var bx: float = 50.0 if awarded_team == 1 else 910.0
+	var inbounder: Player = null
+	for p in _players:
+		if p.team == awarded_team and not p.is_knocked_down:
+			inbounder = p
+			break
+	if inbounder:
+		inbounder.position = Vector2(bx, 275.0)
+		_ball.z_height     = 0.0
+		_ball.z_vel        = 0.0
+		_ball.direction    = Vector2.ZERO
+		_ball.holder       = null
+		_ball.ball_state   = Ball.BallState.DEAD
+		_ball.pickup(inbounder)
+		if inbounder.is_human_controlled:
+			inbounder.is_active = true
+	else:
+		_ball.holder     = null
+		_ball.ball_state = Ball.BallState.LOOSE
+		_ball.ground_pos = Vector2(bx, 275.0)
+		_ball.z_height   = 0.0
 
 # ── State transitions ─────────────────────────────────────────────────────────
 
@@ -1020,6 +1195,7 @@ func _hide_overlay() -> void:
 func _announce(text: String) -> void:
 	if not _announce_label:
 		return
+	_last_announce = text
 	if _announce_tween:
 		_announce_tween.kill()
 	_announce_label.text = text

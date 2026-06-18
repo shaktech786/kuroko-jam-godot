@@ -16,9 +16,10 @@ const COURT_RIGHT:  float = 932.0
 const COURT_TOP:    float = 115.0
 const COURT_BOTTOM: float = 435.0
 
-const BOARD_LEFT:    float = 22.0
-const BOARD_RIGHT:   float = 938.0
-const BOARD_Y_RANGE: float = 40.0
+const BOARD_LEFT:      float = 22.0
+const BOARD_RIGHT:     float = 938.0
+const BOARD_Y_RANGE:   float = 40.0
+const THREE_POINT_DIST: float = 185.0   # shared by scoring + announce
 
 enum BallState { HELD, IN_FLIGHT, DUNKING, LOOSE, DEAD, PASSING, SCORING }
 
@@ -238,6 +239,11 @@ func _simulate_pass(delta: float) -> void:
 		z_vel    -= GRAVITY * delta
 		z_height += z_vel * delta
 		ground_pos += direction * (PASS_SPEED * 0.52) * delta
+		# Bail if target gets stunned/knocked down mid-lob
+		if pass_target.is_knocked_down or pass_target.stun_timer > 0.0:
+			_is_oop = false
+			_to_loose()
+			return
 		# Catch when target is close and ball is catchable height
 		if pass_target.position.distance_to(ground_pos) < 68.0 and z_height < 140.0 and z_height > 0.0:
 			_is_oop = false
@@ -335,7 +341,7 @@ func _on_rim_hit() -> void:
 
 func _begin_scoring(is_dunk: bool) -> void:
 	_scoring_team    = 0 if target_rim.x > 480.0 else 1
-	_scoring_pts     = 3 if _shot_dist > 185.0 else 2
+	_scoring_pts     = 3 if _shot_dist > THREE_POINT_DIST else 2
 	_scoring_is_dunk = is_dunk
 	_scoring_timer   = SCORING_DURATION
 	ball_state       = BallState.SCORING
