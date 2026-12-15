@@ -24,7 +24,7 @@ Stack: Godot 4.6, GDScript, Control nodes, Theme, GUT
 1. `assets/theme.tres`: one Theme with the colours and type sizes from `style.js`. No colour or font size is set on an individual node.
 2. One scene per screen under `game/screens/`: `title`, `menu`, `controls`, `difficulty`, `team_select`, `controls_countdown`, `halftime`, `game_over`, `pause`. Built from containers so they survive a resize.
 3. `game/screens/screen_router.gd`: shows the scene for `state.phase`, with `pause` and its controls view layered over any match phase. The sim stays the source of truth for cursors and selection; screens only read state.
-4. Team select shows both players per team from their sprites, six stat bars and the special's name and one-line description.
+4. Team select shows both players per team from their sprites, a bar per stat and the special's name and one-line description.
 5. Game over shows the box score, player of the game and three choices. The controls screen switches its first column between keyboard and gamepad labels when a pad is connected.
 6. Window behaviour: resizable, keeps 16:9 with letterboxing, fullscreen toggle on F.
 

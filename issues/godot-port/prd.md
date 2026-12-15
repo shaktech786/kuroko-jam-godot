@@ -2,7 +2,7 @@
 
 ## Problem
 
-The HTML game is finished and tested, but nobody knows whether an engine would make it feel, look or run better, or be cheaper to extend. This repo holds a one-commit Godot scaffold from 2026-05-31 that predates the game's rules, cast and art. To answer the question the Godot build has to play by the same rules as the HTML game, so that any difference a player notices comes from the engine and not from a different game.
+The HTML game is finished and tested, but nobody knows whether an engine would make it feel, look or run better, or be cheaper to extend. This repo holds a Godot prototype last touched on 2026-06-18: 2,604 lines with its own rules, AI, perspective court and the old cast. It is a different game from the HTML one, and its logic sits inside nodes where it cannot be tested headless. To answer the engine question the Godot build has to play by the same rules as the HTML game, so that any difference a player notices comes from the engine and not from a different game.
 
 ## Goals
 
@@ -15,8 +15,9 @@ The HTML game is finished and tested, but nobody knows whether an engine would m
 
 ## Non-goals
 
-- New features, rules, characters or tuning changes that the HTML game does not have.
-- The scaffold's perspective (2.5D) court. The court matches the HTML game.
+- New features, rules, characters or tuning changes that the HTML game does not have. That includes the June prototype's alley-oops, overtime and rubber-banding; the report lists them as later candidates for both builds.
+- Evolving the June prototype. It is tagged `prototype-2026-06` and replaced.
+- The prototype's perspective (2.5D) court. The court matches the HTML game.
 - Online or local two-player play, touch controls, mobile or console exports.
 - Retiring the HTML game. Both stay playable until the owner picks one.
 - Changing how the HTML game plays. The web repo gains export tooling only.
